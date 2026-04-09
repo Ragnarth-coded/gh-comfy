@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+set -euo pipefail
+VERSION="1.0.0"
+find_comfy_dir() {
+  if [[ -n "${COMFYUI_PATH:-}" ]]; then echo "$COMFYUI_PATH/custom_nodes"; return; fi
+  local candidates=("I:/ComfyUI/custom_nodes" "C:/ComfyUI/custom_nodes" "D:/ComfyUI/custom_nodes" "$HOME/ComfyUI/custom_nodes")
+  for dir in "${candidates[@]}"; do [[ -d "$dir" ]] && echo "$dir" && return; done
+  echo ""
+}
+red()    { echo -e "\033[31m$*\033[0m"; }
+green()  { echo -e "\033[32m$*\033[0m"; }
+yellow() { echo -e "\033[33m$*\033[0m"; }
+bold()   { echo -e "\033[1m$*\033[0m"; }
+die() { red "✗ $*" >&2; exit 1; }
+require_comfy_dir() {
+  COMFY_NODES_DIR=$(find_comfy_dir)
+  [[ -z "$COMFY_NODES_DIR" ]] && die "Could not find ComfyUI. Set COMFYUI_PATH env var."
+}
+cmd_install() {
+  local repo="${1:-}"; [[ -z "$repo" ]] && die "Usage: gh comfy install <owner/repo>"
+  require_comfy_dir
+  repo="${repo#https://github.com/}"; repo="${repo%.git}"
+  local name; name=$(basename "$repo")
+  local target="$COMFY_NODES_DIR/$name"
+  if [[ -d "$target" ]]; then yellow "Already installed: $name"; exit 0; fi
+  echo "Installing $repo -> $target"
+  gh repo clone "$repo" "$target" -- --depth=1
+  green "Installed $name — restart ComfyUI to load."
+}
+cmd_list() {
+  require_comfy_dir; bold "Installed nodes: $COMFY_NODES_DIR"; echo ""
+  local count=0
+  for dir in "$COMFY_NODES_DIR"/*/; do
+    [[ -d "$dir" ]] || continue
+    local name; name=$(basename "$dir")
+    if [[ -d "$dir/.git" ]]; then
+      local sha; sha=$(git -C "$dir" rev-parse --short HEAD 2>/dev/null || echo "?")
+      echo "  ✓ $name ($sha)"
+    else echo "  • $name"; fi
+    ((count++))
+  done
+  echo ""; echo "$count node pack(s) installed."
+}
+cmd_update() {
+  require_comfy_dir
+  local target="${1:-}"
+  if [[ -n "$target" ]]; then
+    local dir="$COMFY_NODES_DIR/$target"
+    [[ -d "$dir/.git" ]] || die "Not installed: $target"
+    git -C "$dir" pull --ff-only && green "Updated $target"
+  else
+    bold "Updating all custom nodes..."
+    for dir in "$COMFY_NODES_DIR"/*/; do
+      [[ -d "$dir/.git" ]] || continue
+      local name; name=$(basename "$dir")
+      printf "  %-40s " "$name"
+      git -C "$dir" pull --ff-only -q 2>/dev/null && green "✓" || red "✗"
+    done
+  fi
+}
+cmd_remove() {
+  local name="${1:-}"; [[ -z "$name" ]] && die "Usage: gh comfy remove <name>"
+  require_comfy_dir
+  local target="$COMFY_NODES_DIR/$name"
+  [[ -d "$target" ]] || die "Not installed: $name"
+  read -r -p "Remove $target? [y/N] " confirm
+  [[ "$confirm" =~ ^[Yy]$ ]] || { echo "Aborted."; exit 0; }
+  rm -rf "$target" && green "Removed $name"
+}
+cmd_path()    { require_comfy_dir; echo "$COMFY_NODES_DIR"; }
+cmd_version() { echo "gh-comfy $VERSION"; }
+cmd_help() {
+  bold "gh-comfy $VERSION — ComfyUI custom node manager"
+  echo ""
+  echo "  install <owner/repo>   Clone a node pack into ComfyUI"
+  echo "  list                   List all installed node packs"
+  echo "  update [name]          Pull latest (all or one)"
+  echo "  remove <name>          Remove a node pack"
+  echo "  path                   Print custom_nodes directory"
+  echo "  version                Show version"
+  echo ""
+  echo "  export COMFYUI_PATH='I:/ComfyUI'  (override auto-detect)"
+}
+COMMAND="${1:-help}"; shift || true
+case "$COMMAND" in
+  install) cmd_install "$@" ;;
+  list)    cmd_list "$@" ;;
+  update)  cmd_update "$@" ;;
+  remove)  cmd_remove "$@" ;;
+  path)    cmd_path ;;
+  version) cmd_version ;;
+  help|--help|-h) cmd_help ;;
+  *) die "Unknown command: $COMMAND" ;;
+esac
